@@ -1,0 +1,8 @@
+# model-link settings. Copy to $XDG_CONFIG_HOME/model-link/config.toml.
+
+# Directory that holds the managed links.
+# Default: $XDG_CACHE_HOME/model-link
+cache_root = "/srv/models/cache"
+
+# Subdirectory inside cache_root for the links themselves.
+prefix = "models"
