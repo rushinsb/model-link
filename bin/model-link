@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# model-link: link model directories into a stable cache path.
+set -eu
+
+ML_PROG=model-link
+ML_EXIT_ERROR=1
+ML_EXIT_USAGE=2
+ML_EXIT_CONFLICT=4
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+# shellcheck source=../lib/model_link.sh
+. "$ROOT_DIR/lib/model_link.sh"
+
+usage() {
+  cat <<'EOF'
+model-link - link model directories into a stable cache path
+
+usage:
+  model-link [options] <source-dir> <link-name>
+  model-link --list [options]
+  model-link --prune [options]
+
+options:
+  --config <path>  read settings from this TOML file
+  --dry-run        print planned actions, change nothing
+  --force          replace a symlink that points somewhere else
+  --list           print every managed link
+  --prune          remove links whose source directory is gone
+  -h, --help       show this text
+EOF
+}
+
+parse_args() {
+  ML_ACTION=link
+  ML_DRY_RUN=0
+  ML_FORCE=0
+  ML_SRC=
+  ML_NAME=
+  ML_CONFIG=$(ml_default_config)
+
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      --config)
+        if [ "$#" -lt 2 ]; then
+          ml_note "--config needs a path"
+          exit "$ML_EXIT_USAGE"
+        fi
+        ML_CONFIG=$2
+        shift 2
+        ;;
+      --dry-run)
+        ML_DRY_RUN=1
+        shift
+        ;;
+      --force)
+        ML_FORCE=1
+        shift
+        ;;
+      --list)
+        ML_ACTION=list
+        shift
+        ;;
+      --prune)
+        ML_ACTION=prune
+        shift
+        ;;
+      -*)
+        ml_note "unknown option: $1"
+        exit "$ML_EXIT_USAGE"
+        ;;
+      *)
+        if [ -z "$ML_SRC" ]; then
+          ML_SRC=$1
+        elif [ -z "$ML_NAME" ]; then
+          ML_NAME=$1
+        else
+          ml_note "unexpected argument: $1"
+          exit "$ML_EXIT_USAGE"
+        fi
+        shift
+        ;;
+    esac
+  done
+}
+
+cmd_link() {
+  if [ -z "$ML_SRC" ] || [ -z "$ML_NAME" ]; then
+    ml_note "need a source directory and a link name"
+    usage >&2
+    exit "$ML_EXIT_USAGE"
+  fi
+  if ! ml_check_name "$ML_NAME"; then
+    ml_note "invalid link name: $ML_NAME"
+    exit "$ML_EXIT_USAGE"
+  fi
+  if ! ml_src_abs=$(ml_abs_dir "$ML_SRC"); then
+    ml_note "source not found: $ML_SRC"
+    exit "$ML_EXIT_ERROR"
+  fi
+  if ! ml_check_source "$ml_src_abs"; then
+    exit "$ML_EXIT_ERROR"
+  fi
+
+  ml_target=$ML_CACHE_ROOT/$ML_PREFIX/$ML_NAME
+  if ml_check_target "$ml_target" "$ml_src_abs"; then
+    :
+  else
+    ml_status=$?
+    if [ "$ml_status" -eq 3 ]; then
+      printf 'unchanged %s -> %s\n' "$ml_target" "$ml_src_abs"
+      return 0
+    fi
+    exit "$ML_EXIT_CONFLICT"
+  fi
+
+  if [ "$ML_DRY_RUN" -eq 1 ]; then
+    printf 'would link %s -> %s\n' "$ml_target" "$ml_src_abs"
+    return 0
+  fi
+
+  mkdir -p -- "$(dirname -- "$ml_target")"
+  ln -sfn -- "$ml_src_abs" "$ml_target"
+  printf 'linked %s -> %s\n' "$ml_target" "$ml_src_abs"
+}
+
+cmd_list() {
+  ml_base=$ML_CACHE_ROOT/$ML_PREFIX
+  if [ ! -d "$ml_base" ]; then
+    printf 'no links yet under %s\n' "$ml_base"
+    return 0
+  fi
+  ml_found=0
+  for ml_entry in "$ml_base"/*; do
+    [ -L "$ml_entry" ] || continue
+    ml_found=1
+    ml_dest=$(readlink -- "$ml_entry")
+    if [ -d "$ml_dest" ]; then
+      printf '%-24s -> %s\n' "$(basename -- "$ml_entry")" "$ml_dest"
+    else
+      printf '%-24s -> %s (broken)\n' "$(basename -- "$ml_entry")" "$ml_dest"
+    fi
+  done
+  if [ "$ml_found" -eq 0 ]; then
+    printf 'no links yet under %s\n' "$ml_base"
+  fi
+}
+
+cmd_prune() {
+  ml_base=$ML_CACHE_ROOT/$ML_PREFIX
+  if [ ! -d "$ml_base" ]; then
+    printf 'nothing to prune under %s\n' "$ml_base"
+    return 0
+  fi
+  ml_removed=0
+  for ml_entry in "$ml_base"/*; do
+    [ -L "$ml_entry" ] || continue
+    ml_dest=$(readlink -- "$ml_entry")
+    if [ -d "$ml_dest" ]; then
+      continue
+    fi
+    if [ "$ML_DRY_RUN" -eq 1 ]; then
+      printf 'would remove %s\n' "$ml_entry"
+    else
+      rm -f -- "$ml_entry"
+      printf 'removed %s\n' "$ml_entry"
+    fi
+    ml_removed=$((ml_removed + 1))
+  done
+  printf '%s link(s) pruned\n' "$ml_removed"
+}
+
+main() {
+  parse_args "$@"
+  ml_config_load "$ML_CONFIG"
+
+  case $ML_ACTION in
+    list)
+      cmd_list
+      ;;
+    prune)
+      cmd_prune
+      ;;
+    *)
+      cmd_link
+      ;;
+  esac
+}
+
+main "$@"
