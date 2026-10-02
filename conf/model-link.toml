@@ -1,4 +1,5 @@
 # model-link settings. Copy to $XDG_CONFIG_HOME/model-link/config.toml.
+# Only flat key = "string" pairs are read; comments start with a hash.
 
 # Directory that holds the managed links.
 # Default: $XDG_CACHE_HOME/model-link
